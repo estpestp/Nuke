@@ -125,8 +125,14 @@ async function initDatabase() {
       guild_id VARCHAR(32) PRIMARY KEY,
       role_id VARCHAR(32),
       channel_id VARCHAR(32),
+      welcome_channel_id VARCHAR(32),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
+  `);
+
+  await pool.query(`
+    ALTER TABLE guild_settings
+    ADD COLUMN IF NOT EXISTS welcome_channel_id VARCHAR(32);
   `);
 
   console.log(
@@ -179,13 +185,14 @@ const guildSettings =
 
 async function loadGuildSettings() {
   const result = await pool.query(
-    'SELECT guild_id, role_id, channel_id FROM guild_settings'
+    'SELECT guild_id, role_id, channel_id, welcome_channel_id FROM guild_settings'
   );
 
   for (const row of result.rows) {
     guildSettings.set(row.guild_id, {
       roleId: row.role_id,
-      channelId: row.channel_id
+      channelId: row.channel_id,
+      welcomeChannelId: row.welcome_channel_id || null
     });
   }
 
@@ -195,7 +202,10 @@ async function loadGuildSettings() {
 }
 
 async function saveGuildSettings(guildId, roleId, channelId) {
+  const current = guildSettings.get(guildId) || {};
+
   guildSettings.set(guildId, {
+    ...current,
     roleId,
     channelId
   });
@@ -212,6 +222,58 @@ async function saveGuildSettings(guildId, roleId, channelId) {
     `,
     [guildId, roleId, channelId]
   );
+}
+
+async function saveWelcomeChannel(guildId, channelId) {
+  const current = guildSettings.get(guildId) || {};
+  await pool.query(`
+    INSERT INTO guild_settings (guild_id, welcome_channel_id, updated_at)
+    VALUES ($1, $2, NOW())
+    ON CONFLICT (guild_id) DO UPDATE SET
+      welcome_channel_id = EXCLUDED.welcome_channel_id,
+      updated_at = NOW()
+  `, [guildId, channelId]);
+  guildSettings.set(guildId, { ...current, welcomeChannelId: channelId });
+}
+
+async function removeWelcomeChannel(guildId) {
+  const current = guildSettings.get(guildId) || {};
+  await pool.query(`
+    INSERT INTO guild_settings (guild_id, welcome_channel_id, updated_at)
+    VALUES ($1, NULL, NOW())
+    ON CONFLICT (guild_id) DO UPDATE SET
+      welcome_channel_id = NULL,
+      updated_at = NOW()
+  `, [guildId]);
+  guildSettings.set(guildId, { ...current, welcomeChannelId: null });
+}
+
+async function sendWelcomePrompt(guildId, userId) {
+  const settings = guildSettings.get(guildId);
+  if (!settings?.welcomeChannelId) return;
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild) return;
+
+  try {
+    const channel = await guild.channels.fetch(settings.welcomeChannelId);
+    if (!channel?.isTextBased() || !channel.isSendable()) {
+      console.error(`가입인사 채널을 찾을 수 없거나 메시지를 보낼 수 없습니다: ${settings.welcomeChannelId}`);
+      return;
+    }
+    const embed = new EmbedBuilder()
+      .setColor(0x5865F2)
+      .setTitle('🎉 어서 오세요!')
+      .setDescription('간단하게 자기소개를 남겨주세요!\n\n이름이나 닉네임, 관심사 등 편하게 알려주시면 됩니다. 부담 없이 인사해 주세요.')
+      .setFooter({ text: guild.name });
+
+    await channel.send({
+      content: `<@${userId}>`,
+      embeds: [embed],
+      allowedMentions: { users: [userId] }
+    });
+  } catch (error) {
+    console.error(`가입인사 안내 전송 실패 (${guildId}/${userId}):`, error);
+  }
 }
 
 
@@ -359,7 +421,21 @@ function buildVerificationCommands() {
           .setName('역할')
           .setDescription('인증 완료 후 지급할 역할')
           .setRequired(true)
-      )
+      ),
+
+    new SlashCommandBuilder()
+      .setName('가입인사-추가')
+      .setDescription('인증 완료 후 가입인사 안내를 보낼 채널을 설정합니다.')
+      .addChannelOption(option => option
+        .setName('채널')
+        .setDescription('가입인사 안내를 보낼 텍스트 채널')
+        .addChannelTypes(ChannelType.GuildText)
+        .setRequired(true)
+      ),
+
+    new SlashCommandBuilder()
+      .setName('가입인사-삭제')
+      .setDescription('가입인사 안내 채널 설정을 삭제합니다.')
   ].map(command => command.toJSON());
 }
 async function checkBotRolePosition(guild) {
@@ -393,6 +469,36 @@ client.on(
             content: '❌ 이 명령어는 서버에서만 사용할 수 있습니다.',
             ephemeral: true
           });
+        }
+
+        if (interaction.commandName === '가입인사-추가') {
+          if (!interaction.memberPermissions?.has('Administrator')) {
+            return interaction.reply({ content: '❌ 이 명령어는 서버 관리자만 사용할 수 있습니다.', ephemeral: true });
+          }
+          const channel = interaction.options.getChannel('채널', true);
+          if (!channel.isTextBased() || !channel.isSendable()) {
+            return interaction.reply({ content: '❌ 메시지를 보낼 수 있는 텍스트 채널을 선택해 주세요.', ephemeral: true });
+          }
+          try {
+            await saveWelcomeChannel(interaction.guild.id, channel.id);
+            return interaction.reply({ content: `✅ 가입인사 안내 채널을 ${channel}로 설정했습니다. 인증 역할을 받은 신규 회원에게 해당 채널에서 자기소개 안내 임베드를 보냅니다.`, ephemeral: true });
+          } catch (error) {
+            console.error('가입인사 채널 설정 저장 오류:', error);
+            return interaction.reply({ content: '❌ 설정을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.', ephemeral: true });
+          }
+        }
+
+        if (interaction.commandName === '가입인사-삭제') {
+          if (!interaction.memberPermissions?.has('Administrator')) {
+            return interaction.reply({ content: '❌ 이 명령어는 서버 관리자만 사용할 수 있습니다.', ephemeral: true });
+          }
+          try {
+            await removeWelcomeChannel(interaction.guild.id);
+            return interaction.reply({ content: '✅ 가입인사 안내 채널 설정을 삭제했습니다.', ephemeral: true });
+          } catch (error) {
+            console.error('가입인사 채널 설정 삭제 오류:', error);
+            return interaction.reply({ content: '❌ 설정을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.', ephemeral: true });
+          }
         }
 
         if (interaction.commandName === '인증설정') {
@@ -3181,6 +3287,10 @@ Discord 인증이 취소되었습니다.
           tokenData.access_token,
           roleId
         );
+
+      if (result.ok && result.roleAssigned) {
+        await sendWelcomePrompt(guildId, user.id);
+      }
 
       if (!result.ok) {
 
