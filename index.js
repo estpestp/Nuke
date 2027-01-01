@@ -126,6 +126,7 @@ async function initDatabase() {
       channel_id VARCHAR(32),
       welcome_channel_id VARCHAR(32),
       panel_message_id VARCHAR(32),
+      intro_role_id VARCHAR(32),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
@@ -138,6 +139,11 @@ async function initDatabase() {
   await pool.query(`
     ALTER TABLE guild_settings
     ADD COLUMN IF NOT EXISTS panel_message_id VARCHAR(32);
+  `);
+
+  await pool.query(`
+    ALTER TABLE guild_settings
+    ADD COLUMN IF NOT EXISTS intro_role_id VARCHAR(32);
   `);
 
   console.log(
@@ -190,7 +196,7 @@ const guildSettings =
 
 async function loadGuildSettings() {
   const result = await pool.query(
-    'SELECT guild_id, role_id, channel_id, welcome_channel_id, panel_message_id FROM guild_settings'
+    'SELECT guild_id, role_id, channel_id, welcome_channel_id, panel_message_id, intro_role_id FROM guild_settings'
   );
 
   for (const row of result.rows) {
@@ -198,7 +204,8 @@ async function loadGuildSettings() {
       roleId: row.role_id,
       channelId: row.channel_id,
       welcomeChannelId: row.welcome_channel_id || null,
-      panelMessageId: row.panel_message_id || null
+      panelMessageId: row.panel_message_id || null,
+      introRoleId: row.intro_role_id || null
     });
   }
 
@@ -240,6 +247,18 @@ async function saveWelcomeChannel(guildId, channelId) {
       updated_at = NOW()
   `, [guildId, channelId]);
   guildSettings.set(guildId, { ...current, welcomeChannelId: channelId });
+}
+
+async function saveIntroRole(guildId, roleId) {
+  const current = guildSettings.get(guildId) || {};
+  await pool.query(`
+    INSERT INTO guild_settings (guild_id, intro_role_id, updated_at)
+    VALUES ($1, $2, NOW())
+    ON CONFLICT (guild_id) DO UPDATE SET
+      intro_role_id = EXCLUDED.intro_role_id,
+      updated_at = NOW()
+  `, [guildId, roleId]);
+  guildSettings.set(guildId, { ...current, introRoleId: roleId });
 }
 
 async function removeWelcomeChannel(guildId) {
@@ -296,6 +315,32 @@ const client =
     ]
   });
 
+
+async function ensureIntroRoleAndRestrictions(guild, channel) {
+  if (!guild.members.me?.permissions.has(['ManageRoles', 'ManageChannels'])) {
+    throw new Error('봇에게 역할 관리 및 채널 관리 권한이 필요합니다.');
+  }
+  const settings = guildSettings.get(guild.id) || {};
+  let role = settings.introRoleId ? guild.roles.cache.get(settings.introRoleId) : null;
+  if (!role) {
+    role = guild.roles.cache.find(item => item.name === '자기소개 함');
+  }
+  if (!role) {
+    role = await guild.roles.create({
+      name: '자기소개 함',
+      mentionable: false,
+      reason: '자기소개 완료 회원 자동 관리'
+    });
+  }
+  await channel.permissionOverwrites.edit(role, {
+    SendMessages: false,
+    CreatePublicThreads: false,
+    CreatePrivateThreads: false,
+    SendMessagesInThreads: false
+  }, { reason: '자기소개 완료 회원의 채널 이용 제한' });
+  await saveIntroRole(guild.id, role.id);
+  return role;
+}
 
 async function sendFreshVerificationPanel(guild, channel) {
   const settings = guildSettings.get(guild.id);
@@ -431,6 +476,24 @@ client.once(
 // Discord 연결 상태
 // ========================================
 
+client.on('messageCreate', async message => {
+  if (!message.guild || message.author.bot) return;
+  const settings = guildSettings.get(message.guild.id);
+  if (!settings?.welcomeChannelId || message.channel.id !== settings.welcomeChannelId) return;
+  if (settings.introRoleId && message.member?.roles.cache.has(settings.introRoleId)) return;
+
+  try {
+    const role = await ensureIntroRoleAndRestrictions(message.guild, message.channel);
+    await message.member.roles.add(role, '자기소개 작성 완료');
+    await message.channel.send({
+      content: `✅ <@${message.author.id}> 자기소개가 확인되어 **자기소개 함** 역할이 지급되었습니다. 이제 이 채널에서는 메시지와 스레드를 작성할 수 없습니다.`,
+      allowedMentions: { users: [message.author.id] }
+    });
+  } catch (error) {
+    console.error(`자기소개 역할 지급 실패 (${message.guild.id}/${message.author.id}):`, error);
+  }
+});
+
 client.on(
   'shardReady',
   () => {
@@ -549,8 +612,9 @@ client.on(
             return interaction.reply({ content: '❌ 메시지를 보낼 수 있는 텍스트 채널을 선택해 주세요.', ephemeral: true });
           }
           try {
+            const introRole = await ensureIntroRoleAndRestrictions(interaction.guild, channel);
             await saveWelcomeChannel(interaction.guild.id, channel.id);
-            return interaction.reply({ content: `✅ 가입인사 안내 채널을 ${channel}로 설정했습니다. 인증 역할을 받은 신규 회원에게 해당 채널에서 자기소개 안내 임베드를 보냅니다.`, ephemeral: true });
+            return interaction.reply({ content: `✅ 가입인사 안내 채널을 ${channel}로 설정했습니다. <@&${introRole.id}> 역할을 자동 생성/연결했고, 자기소개를 작성한 회원에게 지급합니다. 역할 지급 후 해당 채널의 메시지 및 스레드 이용이 차단됩니다.`, ephemeral: true });
           } catch (error) {
             console.error('가입인사 채널 설정 저장 오류:', error);
             return interaction.reply({ content: '❌ 설정을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.', ephemeral: true });
