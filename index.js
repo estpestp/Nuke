@@ -125,6 +125,7 @@ async function initDatabase() {
       role_id VARCHAR(32),
       channel_id VARCHAR(32),
       welcome_channel_id VARCHAR(32),
+      panel_message_id VARCHAR(32),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
@@ -132,6 +133,11 @@ async function initDatabase() {
   await pool.query(`
     ALTER TABLE guild_settings
     ADD COLUMN IF NOT EXISTS welcome_channel_id VARCHAR(32);
+  `);
+
+  await pool.query(`
+    ALTER TABLE guild_settings
+    ADD COLUMN IF NOT EXISTS panel_message_id VARCHAR(32);
   `);
 
   console.log(
@@ -184,14 +190,15 @@ const guildSettings =
 
 async function loadGuildSettings() {
   const result = await pool.query(
-    'SELECT guild_id, role_id, channel_id, welcome_channel_id FROM guild_settings'
+    'SELECT guild_id, role_id, channel_id, welcome_channel_id, panel_message_id FROM guild_settings'
   );
 
   for (const row of result.rows) {
     guildSettings.set(row.guild_id, {
       roleId: row.role_id,
       channelId: row.channel_id,
-      welcomeChannelId: row.welcome_channel_id || null
+      welcomeChannelId: row.welcome_channel_id || null,
+      panelMessageId: row.panel_message_id || null
     });
   }
 
@@ -290,6 +297,61 @@ const client =
   });
 
 
+async function sendFreshVerificationPanel(guild, channel) {
+  const settings = guildSettings.get(guild.id);
+  if (!settings?.roleId || !settings?.channelId) return null;
+  const targetChannel = channel || await guild.channels.fetch(settings.channelId);
+  if (!targetChannel?.isTextBased() || !targetChannel.isSendable()) {
+    console.error(`인증 채널을 찾을 수 없거나 메시지를 보낼 수 없습니다: ${settings.channelId}`);
+    return null;
+  }
+
+  if (settings.panelMessageId) {
+    try {
+      const oldMessage = await targetChannel.messages.fetch(settings.panelMessageId);
+      if (oldMessage.author.id === client.user.id) await oldMessage.delete();
+    } catch (error) {
+      if (error.code !== 10008 && error.status !== 404) console.error(`기존 인증 패널 삭제 실패 (${guild.id}):`, error);
+    }
+  }
+
+  // DB에 메시지 ID가 저장되지 않았던 구버전 패널도 최근 메시지에서 정리합니다.
+  try {
+    const recentMessages = await targetChannel.messages.fetch({ limit: 100 });
+    const oldPanels = recentMessages.filter(message =>
+      message.author.id === client.user.id && message.embeds.some(embed => embed.title === '🔐 서버 인증')
+    );
+    for (const message of oldPanels.values()) {
+      try { await message.delete(); }
+      catch (error) { console.error(`기존 인증 패널 삭제 실패 (${guild.id}/${message.id}):`, error); }
+    }
+  } catch (error) {
+    console.error(`기존 인증 패널 검색 실패 (${guild.id}):`, error);
+  }
+
+  const oauthStartURL = createDiscordOAuthStartURL(guild.id);
+  const embed = new EmbedBuilder()
+    .setTitle('🔐 서버 인증')
+    .setDescription(
+      '서버 이용을 시작하시려면 아래 **인증하기** 버튼을 눌러주세요.\n\n' +
+      '인증 과정에서 Discord 앱 설치 및 서버 참가 권한을 요청합니다.\n\n' +
+      '권한 승인 후 자동으로 서버 참가 및 인증 역할 지급이 진행됩니다.'
+    )
+    .setColor(0x5865F2)
+    .setFooter({ text: '인증봇' });
+  const button = new ButtonBuilder()
+    .setLabel('인증하기')
+    .setEmoji('✅')
+    .setStyle(ButtonStyle.Link)
+    .setURL(oauthStartURL);
+  const row = new ActionRowBuilder().addComponents(button);
+  const sentMessage = await targetChannel.send({ embeds: [embed], components: [row] });
+  await pool.query('UPDATE guild_settings SET panel_message_id = $1, updated_at = NOW() WHERE guild_id = $2', [sentMessage.id, guild.id]);
+  guildSettings.set(guild.id, { ...settings, panelMessageId: sentMessage.id });
+  console.log(`♻️ ${guild.name}: 새 인증 패널 전송 완료`);
+  return sentMessage;
+}
+
 // ========================================
 // 봇 상태
 // ========================================
@@ -350,6 +412,14 @@ client.once(
       );
     } catch (error) {
       console.error('❌ 전역 슬래시 명령어 등록 실패:', error);
+    }
+
+    // 봇 재시작 시 각 서버의 이전 인증 패널을 삭제하고 새 패널을 전송합니다.
+    for (const guild of client.guilds.cache.values()) {
+      const settings = guildSettings.get(guild.id);
+      if (!settings?.roleId || !settings?.channelId) continue;
+      try { await sendFreshVerificationPanel(guild); }
+      catch (error) { console.error(`❌ ${guild.name}: 재시작 인증 패널 갱신 실패:`, error); }
     }
 
     broadcastBotStatus();
@@ -639,10 +709,7 @@ client.on(
             .addComponents(button);
 
           try {
-            await channel.send({
-              embeds: [embed],
-              components: [panelRow]
-            });
+            await sendFreshVerificationPanel(interaction.guild, channel);
 
             await interaction.update({
               content: '✅ 역할 확인 완료! 봇의 역할이 현재 가장 높은 위치에 있습니다.\n\n📨 인증 패널을 설정된 인증 채널에 전송했습니다.',
@@ -3035,15 +3102,7 @@ location.href = '/';
 
     try {
 
-      await channel.send({
-        embeds: [
-          embed
-        ],
-
-        components: [
-          row
-        ]
-      });
+      await sendFreshVerificationPanel(guild, channel);
 
       res.send(`
 <script>
@@ -3892,25 +3951,7 @@ async function start() {
     }
   );
 
-  console.log(
-    '🔄 Discord 로그인 시도 중...'
-  );
-
-  client.login(TOKEN)
-    .then(() => {
-      console.log(
-        '🔑 Discord 로그인 요청 완료'
-      );
-    })
-    .catch(error => {
-      console.error(
-        '❌ Discord 로그인 실패:',
-        error
-      );
-    });
-
-  // DB는 별도로 초기화합니다. 연결이 복구되면 재배포 없이도
-  // 다음 재시작 시 다시 초기화됩니다.
+  // DB를 먼저 준비해 ready 이벤트에서 인증 설정이 로드되기 전 실행되는 상황을 방지합니다.
   try {
     await initDatabase();
     await loadGuildSettings();
@@ -3920,6 +3961,11 @@ async function start() {
       error
     );
   }
+
+  console.log('🔄 Discord 로그인 시도 중...');
+  client.login(TOKEN)
+    .then(() => console.log('🔑 Discord 로그인 요청 완료'))
+    .catch(error => console.error('❌ Discord 로그인 실패:', error));
 
 }
 
