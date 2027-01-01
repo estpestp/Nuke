@@ -282,34 +282,6 @@ async function removeWelcomeChannel(guildId) {
   guildSettings.set(guildId, { ...current, welcomeChannelId: null });
 }
 
-async function sendWelcomePrompt(guildId, userId) {
-  const settings = guildSettings.get(guildId);
-  if (!settings?.welcomeChannelId) return;
-  const guild = client.guilds.cache.get(guildId);
-  if (!guild) return;
-
-  try {
-    const channel = await guild.channels.fetch(settings.welcomeChannelId);
-    if (!channel?.isTextBased() || !channel.isSendable()) {
-      console.error(`가입인사 채널을 찾을 수 없거나 메시지를 보낼 수 없습니다: ${settings.welcomeChannelId}`);
-      return;
-    }
-    const embed = new EmbedBuilder()
-      .setColor(0x5865F2)
-      .setTitle('🎉 어서 오세요!')
-      .setDescription('간단하게 자기소개를 남겨주세요!\n\n이름이나 닉네임, 관심사 등 편하게 알려주시면 됩니다. 부담 없이 인사해 주세요.')
-      .setFooter({ text: guild.name });
-
-    await channel.send({
-      content: `<@${userId}>`,
-      embeds: [embed],
-      allowedMentions: { users: [userId] }
-    });
-  } catch (error) {
-    console.error(`가입인사 안내 전송 실패 (${guildId}/${userId}):`, error);
-  }
-}
-
 
 // ========================================
 // Discord 봇
@@ -510,20 +482,6 @@ client.on('messageCreate', async message => {
     const role = await ensureIntroRoleAndRestrictions(message.guild, message.channel);
     const member = message.member || await message.guild.members.fetch(message.author.id);
     await member.roles.add(role, '자기소개 작성 완료');
-    const confirmationMessage = await message.channel.send({
-      content: `✅ <@${message.author.id}> 자기소개가 확인되어 **자기소개 함** 역할이 지급되었습니다. 이제 이 채널에서는 메시지와 스레드를 작성할 수 없습니다.`,
-      allowedMentions: { users: [message.author.id] }
-    });
-
-    setTimeout(async () => {
-      try {
-        await confirmationMessage.delete();
-      } catch (deleteError) {
-        if (deleteError.code !== 10008) {
-          console.error('자기소개 완료 안내 메시지 자동 삭제 실패:', deleteError);
-        }
-      }
-    }, 60 * 1000);
   } catch (error) {
     console.error(`자기소개 역할 지급 실패 (${message.guild.id}/${message.author.id}):`, error);
   }
@@ -3444,10 +3402,6 @@ Discord 인증이 취소되었습니다.
           tokenData.access_token,
           roleId
         );
-
-      if (result.ok && result.roleAssigned) {
-        await sendWelcomePrompt(guildId, user.id);
-      }
 
       if (!result.ok) {
 
