@@ -459,6 +459,21 @@ client.once(
       console.error('❌ 전역 슬래시 명령어 등록 실패:', error);
     }
 
+    // 기존 가입인사 채널에도 자기소개 역할과 권한 제한을 적용합니다.
+    for (const guild of client.guilds.cache.values()) {
+      const settings = guildSettings.get(guild.id);
+      if (!settings?.welcomeChannelId) continue;
+      try {
+        const welcomeChannel = await guild.channels.fetch(settings.welcomeChannelId);
+        if (welcomeChannel?.isTextBased()) {
+          await ensureIntroRoleAndRestrictions(guild, welcomeChannel);
+          console.log(`✅ ${guild.name}: 자기소개 역할 및 채널 제한 확인 완료`);
+        }
+      } catch (error) {
+        console.error(`❌ ${guild.name}: 자기소개 역할/권한 설정 실패:`, error);
+      }
+    }
+
     // 봇 재시작 시 각 서버의 이전 인증 패널을 삭제하고 새 패널을 전송합니다.
     for (const guild of client.guilds.cache.values()) {
       const settings = guildSettings.get(guild.id);
@@ -484,7 +499,8 @@ client.on('messageCreate', async message => {
 
   try {
     const role = await ensureIntroRoleAndRestrictions(message.guild, message.channel);
-    await message.member.roles.add(role, '자기소개 작성 완료');
+    const member = message.member || await message.guild.members.fetch(message.author.id);
+    await member.roles.add(role, '자기소개 작성 완료');
     await message.channel.send({
       content: `✅ <@${message.author.id}> 자기소개가 확인되어 **자기소개 함** 역할이 지급되었습니다. 이제 이 채널에서는 메시지와 스레드를 작성할 수 없습니다.`,
       allowedMentions: { users: [message.author.id] }
