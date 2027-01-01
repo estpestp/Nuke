@@ -501,10 +501,20 @@ client.on('messageCreate', async message => {
     const role = await ensureIntroRoleAndRestrictions(message.guild, message.channel);
     const member = message.member || await message.guild.members.fetch(message.author.id);
     await member.roles.add(role, '자기소개 작성 완료');
-    await message.channel.send({
+    const confirmationMessage = await message.channel.send({
       content: `✅ <@${message.author.id}> 자기소개가 확인되어 **자기소개 함** 역할이 지급되었습니다. 이제 이 채널에서는 메시지와 스레드를 작성할 수 없습니다.`,
       allowedMentions: { users: [message.author.id] }
     });
+
+    setTimeout(async () => {
+      try {
+        await confirmationMessage.delete();
+      } catch (deleteError) {
+        if (deleteError.code !== 10008) {
+          console.error('자기소개 완료 안내 메시지 자동 삭제 실패:', deleteError);
+        }
+      }
+    }, 60 * 1000);
   } catch (error) {
     console.error(`자기소개 역할 지급 실패 (${message.guild.id}/${message.author.id}):`, error);
   }
