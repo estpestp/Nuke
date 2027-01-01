@@ -171,6 +171,15 @@ app.use(
   express.json()
 );
 
+// 공개 정책 페이지
+app.get(['/privacy', '/privacy-policy'], (req, res) => {
+  res.sendFile(__dirname + '/privacy.html');
+});
+
+app.get(['/terms', '/tos'], (req, res) => {
+  res.sendFile(__dirname + '/terms.html');
+});
+
 app.use(
   session({
     secret: SESSION_SECRET,
