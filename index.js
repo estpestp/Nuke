@@ -629,7 +629,11 @@ client.on(
 
         if (interaction.commandName === '인증설정') {
           if (!interaction.memberPermissions?.has('Administrator')) {
-            return interaction.reply({ content: '❌ 이 명령어는 서버 관리자만 사용할 수 있습니다.', ephemeral: true          let role = interaction.options.getRole('역할', false);
+            return interaction.reply({ content: '❌ 이 명령어는 서버 관리자만 사용할 수 있습니다.', ephemeral: true });
+          }
+
+          let role = interaction.options.getRole('역할', false);
+          const selectedRole = role;
           const channel = interaction.channel;
 
           if (!channel || !channel.isTextBased()) {
@@ -644,8 +648,6 @@ client.on(
           if (!botMember.permissions.has('ManageRoles')) {
             return interaction.reply({ content: '❌ 봇에게 역할 관리 권한이 없습니다.', ephemeral: true });
           }
-
-          const selectedRole = role;
 
           try {
             if (!role) {
@@ -666,11 +668,7 @@ client.on(
               return interaction.reply({ content: '❌ 선택한 역할이 봇의 최고 역할보다 높거나 같습니다. 봇 역할을 더 위로 올려주세요.', ephemeral: true });
             }
 
-            await saveGuildSettings(
-              interaction.guild.id,
-              role.id,
-              channel.id
-            );
+            await saveGuildSettings(interaction.guild.id, role.id, channel.id);
           } catch (error) {
             console.error('❌ 인증 설정 저장 또는 역할 생성 오류:', error);
             return interaction.reply({
@@ -682,7 +680,6 @@ client.on(
           return interaction.reply({
             content: `✅ 인증 설정이 완료되었습니다.\\n\\n🎭 인증 역할: <@&${role.id}>${selectedRole ? '' : ' (자동 생성)'}\\n📨 현재 채널을 인증 채널로 설정했습니다: <#${channel.id}>\\n\\n이제 /인증 명령어를 사용할 수 있습니다.`,
             ephemeral: true
-          });true
           });
         }
 
