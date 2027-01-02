@@ -678,7 +678,7 @@ client.on(
           }
 
           return interaction.reply({
-            content: `✅ 인증 설정이 완료되었습니다.\\n\\n🎭 인증 역할: <@&${role.id}>${selectedRole ? '' : ' (자동 생성)'}\\n📨 현재 채널을 인증 채널로 설정했습니다: <#${channel.id}>\\n\\n이제 /인증 명령어를 사용할 수 있습니다.`,
+            content: `✅ 인증 설정이 완료되었습니다.\n\n🎭 인증 역할: <@&${role.id}>${selectedRole ? '' : ' (자동 생성)'}\n📨 현재 채널을 인증 채널로 설정했습니다: <#${channel.id}>\n\n이제 /인증 명령어를 사용할 수 있습니다.`,
             ephemeral: true
           });
         }
