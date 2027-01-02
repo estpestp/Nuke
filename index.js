@@ -544,8 +544,8 @@ function buildVerificationCommands() {
       .addRoleOption(option =>
         option
           .setName('역할')
-          .setDescription('인증 완료 후 지급할 역할')
-          .setRequired(true)
+          .setDescription('인증 완료 후 지급할 역할 (선택하지 않으면 자동 생성)')
+          .setRequired(false)
       ),
 
     new SlashCommandBuilder()
@@ -629,15 +629,12 @@ client.on(
 
         if (interaction.commandName === '인증설정') {
           if (!interaction.memberPermissions?.has('Administrator')) {
-            return interaction.reply({ content: '❌ 이 명령어는 서버 관리자만 사용할 수 있습니다.', ephemeral: true });
-          }
-
-          const role = interaction.options.getRole('역할', false);
+            return interaction.reply({ content: '❌ 이 명령어는 서버 관리자만 사용할 수 있습니다.', ephemeral: true          let role = interaction.options.getRole('역할', false);
           const channel = interaction.channel;
 
-          if (!role || !channel) {
+          if (!channel || !channel.isTextBased()) {
             return interaction.reply({
-              content: '❌ 인증 역할을 선택할 수 있는 채널에서 명령어를 실행해 주세요.',
+              content: '❌ 텍스트 채널에서 명령어를 실행해 주세요.',
               ephemeral: true
             });
           }
@@ -647,33 +644,45 @@ client.on(
           if (!botMember.permissions.has('ManageRoles')) {
             return interaction.reply({ content: '❌ 봇에게 역할 관리 권한이 없습니다.', ephemeral: true });
           }
-          if (role.id === interaction.guild.id) {
-            return interaction.reply({ content: '❌ @everyone 역할은 인증 역할로 사용할 수 없습니다.', ephemeral: true });
-          }
-          if (role.position >= botMember.roles.highest.position) {
-            return interaction.reply({ content: '❌ 선택한 역할이 봇의 최고 역할보다 높거나 같습니다. 봇 역할을 더 위로 올려주세요.', ephemeral: true });
-          }
-          if (!channel.isTextBased()) {
-            return interaction.reply({ content: '❌ 텍스트 채널을 선택해 주세요.', ephemeral: true });
-          }
+
+          const selectedRole = role;
 
           try {
+            if (!role) {
+              role = interaction.guild.roles.cache.find(existingRole => existingRole.name === '인증 완료');
+
+              if (!role) {
+                role = await interaction.guild.roles.create({
+                  name: '인증 완료',
+                  reason: '인증 설정 시 역할을 선택하지 않아 자동 생성'
+                });
+              }
+            }
+
+            if (role.id === interaction.guild.id) {
+              return interaction.reply({ content: '❌ @everyone 역할은 인증 역할로 사용할 수 없습니다.', ephemeral: true });
+            }
+            if (role.position >= botMember.roles.highest.position) {
+              return interaction.reply({ content: '❌ 선택한 역할이 봇의 최고 역할보다 높거나 같습니다. 봇 역할을 더 위로 올려주세요.', ephemeral: true });
+            }
+
             await saveGuildSettings(
               interaction.guild.id,
               role.id,
               channel.id
             );
           } catch (error) {
-            console.error('❌ 인증 설정 저장 오류:', error);
+            console.error('❌ 인증 설정 저장 또는 역할 생성 오류:', error);
             return interaction.reply({
-              content: '❌ 인증 설정을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+              content: '❌ 인증 설정을 저장하거나 인증 역할을 생성하지 못했습니다. 봇의 역할 관리 권한을 확인한 뒤 다시 시도해 주세요.',
               ephemeral: true
             });
           }
 
           return interaction.reply({
-            content: `✅ 인증 설정이 완료되었습니다.\n\n🎭 인증 역할: <@&${role.id}>\n📨 현재 채널을 인증 채널로 설정했습니다: <#${channel.id}>\n\n이제 /인증 명령어를 사용할 수 있습니다.`,
+            content: `✅ 인증 설정이 완료되었습니다.\\n\\n🎭 인증 역할: <@&${role.id}>${selectedRole ? '' : ' (자동 생성)'}\\n📨 현재 채널을 인증 채널로 설정했습니다: <#${channel.id}>\\n\\n이제 /인증 명령어를 사용할 수 있습니다.`,
             ephemeral: true
+          });true
           });
         }
 
